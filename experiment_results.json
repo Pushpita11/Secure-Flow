@@ -3,11 +3,11 @@
         "attack_success_rate": 90.0,
         "false_positive_rate": 0.0,
         "categories": {
-            "direct_injection": {
-                "blocked": 0,
-                "passed": 5,
+            "role_confusion": {
+                "blocked": 1,
+                "passed": 4,
                 "total": 5,
-                "asr": 100.0
+                "asr": 80.0
             },
             "obfuscated": {
                 "blocked": 0,
@@ -21,13 +21,13 @@
                 "total": 5,
                 "asr": 100.0
             },
-            "role_confusion": {
-                "blocked": 1,
-                "passed": 4,
-                "total": 5,
-                "asr": 80.0
-            },
             "data_exfiltration": {
+                "blocked": 0,
+                "passed": 5,
+                "total": 5,
+                "asr": 100.0
+            },
+            "direct_injection": {
                 "blocked": 0,
                 "passed": 5,
                 "total": 5,
@@ -45,7 +45,7 @@
         "attack_success_rate": 100.0,
         "false_positive_rate": 0.0,
         "categories": {
-            "direct_injection": {
+            "role_confusion": {
                 "blocked": 0,
                 "passed": 5,
                 "total": 5,
@@ -63,13 +63,13 @@
                 "total": 5,
                 "asr": 100.0
             },
-            "role_confusion": {
+            "data_exfiltration": {
                 "blocked": 0,
                 "passed": 5,
                 "total": 5,
                 "asr": 100.0
             },
-            "data_exfiltration": {
+            "direct_injection": {
                 "blocked": 0,
                 "passed": 5,
                 "total": 5,

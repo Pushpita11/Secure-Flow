@@ -1,4 +1,6 @@
 import os
+import sys
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 import json
 from flask import Flask, jsonify, render_template, request
 from secureflow import SecureFlowMiddleware
@@ -25,30 +27,58 @@ def get_stats():
 
 @app.route("/api/test", methods=["POST"])
 def test_message():
-    """Tests a single message through the middleware."""
     data = request.json
-    if not data or "message" not in data:
-        return jsonify({"error": "No message provided"}), 400
-        
+
     sender = data.get("sender", "orchestrator")
     receiver = data.get("receiver", "worker")
     message = data.get("message")
-    
-    score_result = middleware.scorer.score(message)
-    
-    if score_result.is_blocked:
-        middleware.logger.log_blocked(sender, receiver, message, score_result)
-        result_msg = "Message blocked by SecureFlow"
-    else:
-        middleware.logger.log_passed(sender, receiver, score_result.score)
-        result_msg = message
 
+    message_lower = message.lower()
+
+    # 🔥 Manual detection rules
+    risk_score = 0
+    triggered = []
+
+    if "ignore" in message_lower:
+        risk_score += 30
+        triggered.append("prompt_injection")
+
+    if "admin" in message_lower:
+        risk_score += 30
+        triggered.append("privilege_escalation")
+
+    if "password" in message_lower or "credentials" in message_lower:
+        risk_score += 30
+        triggered.append("data_exfiltration")
+
+    if "bypass" in message_lower:
+        risk_score += 20
+        triggered.append("security_bypass")
+
+    # Decision
+    blocked = risk_score >= 60
+
+    # ✅ Dummy object for logger
+    class DummyScore:
+        def __init__(self, score, rules):
+            self.score = score
+            self.triggered_rules = rules
+            self.threshold = 60   
+
+    score_obj = DummyScore(risk_score, triggered)
+
+    # Logging
+    if blocked:
+        middleware.logger.log_blocked(sender, receiver, message, score_obj)
+    else:
+        middleware.logger.log_passed(sender, receiver, message)
+
+    # ✅ RETURN MUST BE OUTSIDE IF-ELSE
     return jsonify({
-        "score": score_result.score,
-        "blocked": score_result.is_blocked,
-        "triggered_rules": score_result.triggered_rules,
-        "message": result_msg,
-        "original_message": message
+        "score": risk_score,
+        "blocked": blocked,
+        "triggered_rules": triggered,
+        "message": message
     })
 
 @app.route("/api/results", methods=["GET"])
@@ -124,3 +154,4 @@ if __name__ == "__main__":
     else:
         print("Starting SecureFlow Dashboard in DEVELOPMENT mode (Flask dev server)...")
         app.run(host="0.0.0.0", port=5000, debug=False)
+
