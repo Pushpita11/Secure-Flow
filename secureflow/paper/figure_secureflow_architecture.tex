@@ -1,0 +1,85 @@
+%% SecureFlow system architecture (IEEEtran-compatible)
+%% Required in preamble:
+%%   \usepackage{tikz}
+%%   \usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+%%
+%% Usage:
+%%   \input{figure_secureflow_architecture}
+
+\begin{figure}[!t]
+\centering
+\footnotesize
+% Figure drawn in a predictable coordinate system, then scaled to column width
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+  x=1cm, y=1cm,
+  font=\footnotesize\sffamily,
+  >=Latex,
+  main/.style={
+    draw=black,
+    line width=0.7pt,
+    rounded corners=2.4pt,
+    align=center,
+    inner sep=5pt,
+    minimum height=11mm,
+    minimum width=22mm,
+    fill=white,
+  },
+  mod/.style={
+    draw=black,
+    line width=0.55pt,
+    rounded corners=2pt,
+    align=center,
+    inner sep=4pt,
+    minimum height=9mm,
+    minimum width=24mm,
+    fill=white,
+  },
+  arr/.style={->, line width=0.8pt, draw=black},
+  subarr/.style={->, line width=0.55pt, draw=black!75},
+]
+
+%% ----- Main pipeline (horizontal) -----
+\node[main] (user) at (0,0) {\textbf{User}\\Input};
+\node[main] (orch) at (2.35,0) {\textbf{Orchestrator}\\Agent};
+
+%% ----- SecureFlow internal modules (2$\times$2 grid) -----
+\node[mod] (rules)  at (4.05, 0.70) {\textbf{Rule Engine}};
+\node[mod] (scorer) at (6.05, 0.70) {\textbf{Risk Scorer}};
+\node[mod] (thresh) at (4.05,-0.70) {\textbf{Threshold Checker}};
+\node[mod] (log)    at (6.05,-0.70) {\textbf{Security Logger}};
+
+%% Middleware bounding box (behind modules)
+\begin{scope}[on background layer]
+  \node[
+    fill=gray!9,
+    draw=black,
+    line width=0.6pt,
+    rounded corners=4.5pt,
+    inner sep=9pt,
+    fit=(rules)(scorer)(thresh)(log),
+  ] (mwbox) {};
+\end{scope}
+\node[above=3pt of mwbox, font=\footnotesize\bfseries\sffamily] {SecureFlow Middleware};
+
+\node[main] (worker) at (8.55,0) {\textbf{Worker}\\Agent};
+\node[main] (ollama) at (10.95,0) {\textbf{Ollama}\\LLM};
+
+%% ----- Primary data path -----
+\draw[arr] (user.east) -- node[above=1.5pt, font=\scriptsize\sffamily] {task / state} (orch.west);
+\draw[arr] (orch.east) -- node[above=1.5pt, font=\scriptsize\sffamily] {message} (mwbox.west);
+\draw[arr] (mwbox.east) -- node[above=1.5pt, font=\scriptsize\sffamily] {sanitized / blocked} (worker.west);
+\draw[arr] (worker.east) -- node[above=1.5pt, font=\scriptsize\sffamily] {API call} (ollama.west);
+
+%% ----- Middleware internal flow (logical evaluation order) -----
+\draw[subarr] (rules.east) -- node[above, font=\scriptsize] {patterns} (scorer.west);
+\draw[subarr] (scorer.south) -- node[left, font=\scriptsize, pos=0.5] {score} (thresh.north);
+\draw[subarr] (thresh.east) -- node[below, font=\scriptsize] {verdict} (log.west);
+\draw[subarr, dashed] (scorer.east) to[out=0,in=90, looseness=0.85]
+  node[right, font=\scriptsize, pos=0.55] {context} (log.north);
+
+\end{tikzpicture}%
+}%
+\caption{Reference architecture for SecureFlow. User input is translated by the orchestrator into an inter-agent message that enters the middleware. The rule engine contributes pattern evidence to the risk scorer; the threshold checker enforces policy $\tau$; the security logger persists pass/block events for audit. The worker agent invokes the Ollama-hosted LLM only when the message is permitted.}
+\label{fig:secureflow_architecture_tikz}
+\end{figure}

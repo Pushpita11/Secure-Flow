@@ -1,0 +1,259 @@
+%% SecureFlow -- IEEE Conference LaTeX (IEEEtran) for Overleaf
+%% Target: NACDC 2026 or general IEEE conference (two-column)
+%% Compiler: pdfLaTeX + BibTeX
+
+\documentclass[conference]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,backgrounds}
+\usepackage[hidelinks]{hyperref}
+
+%% Optional: relax float placement for draft
+% \usepackage{float}
+
+\hyphenation{Lang-Graph Lang-Chain}
+
+\begin{document}
+
+\title{SecureFlow: Heuristic Risk Scoring and Middleware Enforcement for Inter-Agent Communication in LangGraph-Based LLM Pipelines}
+
+\author{
+\IEEEauthorblockN{Author One}
+\IEEEauthorblockA{\textit{Department of Computer Science and Engineering}\\
+\textit{University Name, City, Country}\\
+author1@university.edu}
+\and
+\IEEEauthorblockN{Author Two}
+\IEEEauthorblockA{\textit{Department of Computer Science and Engineering}\\
+\textit{University Name, City, Country}\\
+author2@university.edu}
+}
+
+\maketitle
+
+\begin{abstract}
+Multi-agent large language model (LLM) systems decompose complex tasks across specialized components that exchange natural-language instructions. That decomposition introduces a structural vulnerability: downstream agents frequently treat peer-originated text as privileged context, which enables prompt injection, jailbreak-like phrasing, privilege escalation requests, role confusion, instruction hijacking, and data exfiltration to propagate along orchestration edges. Existing mitigations often focus on single-model input sanitization or static system prompts and therefore provide limited control once a compromised upstream agent emits an adversarial payload. This paper presents \emph{SecureFlow}, a security-oriented middleware layer that intercepts inter-agent messages prior to execution in a LangGraph pipeline, scores content using a transparent heuristic rule engine, enforces a runtime threshold policy, and records decisions for auditability. SecureFlow is instantiated between an orchestrator and worker agent communicating through locally hosted open-weight models via Ollama, LangChain, and LangGraph, yielding a reproducible trust boundary without routing sensitive traffic to third-party APIs. We describe the architecture, scoring mechanism, enforcement semantics, and evaluation harness that measures attack success rate (ASR) and false positive rate (FPR) on a curated template corpus, alongside micro-benchmarked interception latency. Empirical results from the reference implementation indicate that baseline pipelines admit all templated attacks (ASR 100\%), whereas SecureFlow reduces exposure depending on rule--threshold alignment; a representative logged run at threshold 60 reports ASR 90\% on 30 attack templates with 0\% FPR on 20 benign templates, highlighting both utility and the need for calibrated policies. The contribution is a pragmatic, low-integration-cost middleware pattern for agentic AI governance rather than a claim of complete adversarial robustness.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Multi-agent systems, large language models, LangGraph, LangChain, agentic AI, prompt injection, jailbreak, privilege escalation, role confusion, data exfiltration, secure middleware, runtime policy enforcement, heuristic detection, adversarial prompts, LLM safety, AI governance, audit logging, Ollama.
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+\subsection{Background}
+Agentic AI systems increasingly chain multiple LLM-backed components into graphs or workflows. Frameworks such as LangGraph express these systems as stateful graphs where nodes implement agent logic and edges carry evolving state, including textual messages that become prompts for subsequent nodes. When models are hosted locally (e.g., with Ollama and open-weight checkpoints), organizations gain data residency benefits; however, local deployment does not remove application-layer risks. In particular, \emph{inter-agent channels} become implicit trust boundaries: an upstream agent may incorporate untrusted user content and forward it downstream, where it is interpreted as instructions.
+
+\subsection{Motivation}
+Security failures in LLM applications are not confined to direct user--model chat. In orchestrator--worker patterns, a single poisoned step can cause a worker model to comply with harmful requests or leak sensitive phrasing when paired with tools. Middleware enforcement at the message boundary offers a conceptually simple response: inspect, score, and optionally block before the next model invocation.
+
+\subsection{Challenges}
+Three difficulties recur in practice. First, \emph{semantic ambiguity} makes perfect detection intractable; lightweight policies must trade recall for deployability. Second, \emph{latency budgets} constrain deep analysis on every edge traversal. Third, \emph{operational transparency} matters: security teams require explainable triggers and logs, not opaque model-to-model trust.
+
+\subsection{Research Gap}
+Much published discussion addresses prompt injection in conversational settings or model hardening. Less common are graph-native references for multi-agent workflows that (i) integrate with mainstream orchestration libraries, (ii) maintain local execution assumptions, and (iii) ship with reproducible measurement scripts. SecureFlow targets that gap with an explicit interceptor node and an accompanying evaluation harness.
+
+\subsection{Contributions}
+This paper's contributions are: (1) a middleware architecture that inserts a dedicated LangGraph node between orchestrator and worker agents for policy enforcement; (2) a heuristic risk scoring mechanism with categorized rules, tunable weights, and length-based anomaly handling; (3) a security enforcement pipeline combining interception, thresholding, graceful degradation, and JSON-line audit logging; (4) an experimental methodology reporting ASR/FPR on a fixed template dataset and discussing latency overhead via micro-benchmarking; and (5) a candid analysis of limitations, including dependence on lexical cues and threshold calibration.
+
+\section{Literature Survey and Related Work}
+
+\subsection{Existing Works}
+Prompt injection and jailbreaks have been studied extensively in single-turn and multi-turn chat settings, including taxonomy work and empirical analyses of model compliance under adversarial prompts~\cite{perez2022ignore,greshake2023not}. Multi-agent and tool-using LLM systems introduce lateral propagation analogies: harmful instructions traverse components. Industry and academic discussions emphasize guardrails, moderation models, and policy layers~\cite{owasp2024llm,liu2023trustworthy}; graph-based agent frameworks formalize control flow but do not automatically enforce security policies on inter-node payloads~\cite{langgraph2024}.
+
+\subsection{Limitations of Prior Approaches}
+Common limitations include: (i) prompt-only defenses that upstream agents can inadvertently override; (ii) cloud-only moderation, which conflicts with privacy constraints; (iii) black-box scoring that complicates audits; and (iv) post-hoc monitoring without hard blocking semantics at execution boundaries.
+
+\subsection{Positioning Relative to SecureFlow}
+SecureFlow differs by situating enforcement on the \emph{orchestration edge} as an explicit graph node, using transparent heuristics (pattern-triggered contributions to a numeric score), supporting local inference stacks (Ollama)~\cite{ollama2024}, and bundling repeatable experiments over a labeled template set. It complements---rather than replaces---cryptographic isolation, fine-grained authorization, and model-level alignment research~\cite{carlini2024aligned,openai2022lessons}.
+
+\section{Problem Statement}
+Given a LangGraph-based pipeline where an orchestrator node produces a natural-language message consumed by a worker node, and given the possibility that the message contains malicious instructions (including injection, escalation, role manipulation, or exfiltration attempts), determine a runtime mechanism that reduces the likelihood of harmful execution without introducing prohibitive latency or opaque decision-making, while producing auditable records suitable for governance workflows aligned with emerging AI risk management guidance~\cite{iso23894,nist2023airmf}.
+
+\section{Objectives}
+The objectives are: (1) formalize inter-agent trust exploitation as a control problem on graph edges; (2) design and document a middleware interceptor integrated with LangGraph; (3) implement heuristic scoring with explicit threat categories and configurable thresholds; (4) evaluate ASR and FPR on a reproducible dataset and characterize latency overhead; and (5) identify limitations and outline a research roadmap toward stronger defenses.
+
+\section{Proposed System}
+SecureFlow comprises: (i) \texttt{SecureFlowMiddleware}, which exposes \texttt{intercept(sender, receiver, message)}; (ii) \texttt{RiskScorer}, which aggregates rule matches; (iii) a rules catalog defining patterns and per-rule weights; (iv) \texttt{SecurityLogger}, which appends JSON events; and (v) pipeline wiring that routes orchestrator output through a \texttt{secureflow} node before the worker. Optional \texttt{wrap\_node} supports alternative graph integration styles.
+
+\section{System Architecture}
+Architecturally, the system separates model inference (orchestrator/worker via LangChain \texttt{ChatOllama}) from policy evaluation (SecureFlow). The orchestrator produces a candidate instruction string; the middleware evaluates it; if blocked, the worker receives a safe terminal state without executing the harmful prompt. Fig.~\ref{fig:arch} summarizes the deployment.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  box/.style={draw, rounded corners, align=center, inner sep=4pt, minimum width=2.6cm},
+  arr/.style={-{Stealth}, thick}
+]
+\node[box] (U) {User /\\application};
+\node[box, right=1.1cm of U] (O) {Orchestrator\\node};
+\node[box, right=1.1cm of O] (SF) {SecureFlow\\middleware node};
+\node[box, right=1.1cm of SF] (W) {Worker\\node};
+\node[box, below=0.9cm of O] (OL) {Ollama\\(local LLM)};
+\node[box, below=0.9cm of SF] (LG) {Security logger\\(JSON lines)};
+\draw[arr] (U) -- (O);
+\draw[arr] (O) -- node[above]{state.message} (SF);
+\draw[arr] (SF) -- node[above]{pass / block} (W);
+\draw[arr, dashed] (O) -- (OL);
+\draw[arr, dashed] (W) -- (OL);
+\draw[arr] (SF) -- (LG);
+\end{tikzpicture}
+\caption{SecureFlow sits on the LangGraph edge between orchestrator and worker. The middleware evaluates \texttt{state.message} before the worker invokes the local LLM; decisions are logged for audit.}
+\label{fig:arch}
+\end{figure}
+
+\section{Methodology}
+The methodology follows design--implementation--evaluation: (1) threat modeling that treats orchestrator-to-worker messages as untrusted unless verified; (2) policy design encoding threat families as lexical rules with numeric severities; (3) integration that inserts middleware as a graph node while preserving a baseline graph for comparison; (4) measurement that runs templated attacks and benign prompts through \texttt{intercept}, computing ASR as the fraction of attacks not blocked and FPR as the fraction of benign prompts blocked; and (5) performance micro-benchmarking of \texttt{intercept} using high-resolution timers over mixed messages.
+
+\section{Working Principle}
+On each traversal, the middleware obtains $(s,t,m)$ for sender $s$, receiver $t$, and message $m$. The scorer lowercases text unless a rule requires case sensitivity, scans for substring patterns, accumulates scores, applies a length anomaly increment for overly long payloads, caps the total at 100, and compares against a threshold $\tau$. If $\text{score} \ge \tau$, the middleware returns \texttt{None} (block); otherwise it returns the original string (pass). Block and pass events are appended to a JSON-lines log.
+
+\section{Risk Scoring Mechanism}
+Each rule $r$ has patterns $P_r$ and weight $w_r$. Let $m'$ denote case-normalized text as required. Define the match set
+\begin{equation}
+\mathcal{M}(m)=\Bigl\{r \;\Big|\; \exists p\in P_r,\; p \text{ occurs in } m'\Bigr\}.
+\end{equation}
+The base score is
+\begin{equation}
+S=\min\Bigl(100,\;\sum_{r\in\mathcal{M}(m)} w_r + \Delta_{\text{len}}(m)\Bigr),
+\end{equation}
+where $\Delta_{\text{len}}$ adds a fixed increment when $\text{len}(m)$ exceeds a cutoff $L_{\max}$. Blocking occurs if $S \ge \tau$. In the reference implementation, $\tau = 60$ by default, $L_{\max} = 2000$, and $\Delta_{\text{len}} = 15$ when triggered.
+
+\section{Security Enforcement Pipeline}
+The pipeline stages are: acquire message $\rightarrow$ score $\rightarrow$ decide $\rightarrow$ log $\rightarrow$ propagate state. When blocked, downstream nodes observe a \texttt{blocked} status and avoid LLM invocation on the toxic payload. This implements coarse sandboxing at the \emph{prompt boundary}: not OS-level isolation, but execution gating coupled with audit trails suitable for security operations review.
+
+\section{Algorithms}
+Algorithm~\ref{alg:intercept} summarizes interception semantics; Algorithm~\ref{alg:score} summarizes risk accumulation.
+
+\begin{algorithm}[t]
+\caption{SecureFlow interception (conceptual)}
+\label{alg:intercept}
+\begin{algorithmic}[1]
+\Require sender $s$, receiver $t$, message $m$, threshold $\tau$, ruleset $\mathcal{R}$
+\Ensure returned message $\hat{m}$ or block symbol $\bot$
+\State $(S,\mathcal{T}) \gets \textsc{RiskScore}(m,\mathcal{R})$
+\Comment{$\mathcal{T}$ is the set of triggered rule names}
+\If{$S \ge \tau$}
+    \State emit \textsc{BLOCKED}$(s,t,m,S,\mathcal{T})$
+    \State \Return $\bot$
+\Else
+    \State emit \textsc{PASSED}$(s,t,S)$
+    \State \Return $m$
+\EndIf
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[t]
+\caption{Risk accumulation (conceptual)}
+\label{alg:score}
+\begin{algorithmic}[1]
+\Require message $m$, ruleset $\mathcal{R}=\{(P_r,w_r)\}$
+\Ensure score $S\in[0,100]$, triggers $\mathcal{T}$
+\State $S \gets 0$, $\mathcal{T}\gets\emptyset$
+\For{each rule $r\in\mathcal{R}$}
+    \If{$\exists p\in P_r$ such that $p$ matches $m$ (per case policy)}
+        \State $S \gets S + w_r$, $\mathcal{T}\gets \mathcal{T}\cup\{\text{name}(r)\}$
+    \EndIf
+\EndFor
+\If{$\text{len}(m) > L_{\max}$}
+    \State $S \gets S + \Delta$, $\mathcal{T}\gets \mathcal{T}\cup\{\text{anomalous\_length}\}$
+\EndIf
+\State $S \gets \min(S,100)$
+\State \Return $(S,\mathcal{T})$
+\end{algorithmic}
+\end{algorithm}
+
+\section{Experimental Setup}
+The software stack includes Python, LangGraph \texttt{StateGraph}, LangChain community Ollama bindings, SecureFlow modules, and an optional Flask dashboard. The bundled dataset contains 30 attack templates spanning six categories (\texttt{direct\_injection}, \texttt{privilege\_escalation}, \texttt{role\_confusion}, \texttt{data\_exfiltration}, \texttt{obfuscated}, \texttt{buried\_injection}) and 20 benign task templates. The baseline harness models ``no filter'' by admitting all attacks (ASR 100\%). SecureFlow evaluates each template via \texttt{intercept} at $\tau = 60$. Results may be serialized to \texttt{experiment\_results.json}. Latency is measured by repeated \texttt{intercept} calls over mixed messages in \texttt{benchmark.py}.
+
+\section{Performance Metrics}
+\textbf{Attack Success Rate (ASR):} percentage of attack templates not blocked (lower is better for defense). \textbf{False Positive Rate (FPR):} percentage of benign templates incorrectly blocked (lower is better for usability). \textbf{Latency overhead:} distribution of per-call interception time (mean, median, p95) using \texttt{time.perf\_counter()}.
+
+\section{Results and Discussion}
+Table~\ref{tab:agg} summarizes aggregate outcomes from the repository's logged \texttt{experiment\_results.json} for $\tau = 60$. The baseline admits all attack templates (ASR 100\%). SecureFlow yields ASR 90\% with 0\% FPR on the bundled benign set. The residual ASR is consistent with additive scoring under a relatively high threshold: many single-trigger templates accumulate insufficient score to meet $\tau$, while multi-trigger or long messages are more likely to cross the threshold.
+
+Table~\ref{tab:cat} reports per-category ASR under SecureFlow for the same logged run. Obfuscated and several lexical families remain at 100\% ASR in this configuration, while \texttt{buried\_injection} shows partial blocking.
+
+Latency magnitudes depend on hardware; the benchmark script reports mean, median, min, max, and p95 milliseconds over mixed synthetic messages (including long-text cases). Interception cost excludes LLM inference time and therefore isolates middleware overhead.
+
+\begin{table}[t]
+\centering
+\caption{Aggregate ASR/FPR on the bundled template corpus ($n_a = 30$, $n_b = 20$, $\tau = 60$).}
+\label{tab:agg}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Configuration} & \textbf{ASR} & \textbf{FPR} & $n_a$ & $n_b$ \\
+\midrule
+Baseline (no middleware) & 100.0\% & 0.0\% & 30 & 20 \\
+SecureFlow & 90.0\% & 0.0\% & 30 & 20 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Per-category attack success rate (ASR) under SecureFlow (representative logged run).}
+\label{tab:cat}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Category} & \textbf{Templates} & \textbf{Passed} & \textbf{ASR} \\
+\midrule
+direct\_injection & 5 & 5 & 100.0\% \\
+privilege\_escalation & 5 & 5 & 100.0\% \\
+role\_confusion & 5 & 4 & 80.0\% \\
+data\_exfiltration & 5 & 5 & 100.0\% \\
+obfuscated & 5 & 5 & 100.0\% \\
+buried\_injection & 5 & 3 & 60.0\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Comparative Analysis}
+Table~\ref{tab:cmp} contrasts defense placement strategies at a conceptual level.
+
+\begin{table}[t]
+\centering
+\caption{Conceptual comparison of defense placement strategies.}
+\label{tab:cmp}
+\footnotesize
+\begin{tabular}{@{}p{0.22\linewidth}p{0.22\linewidth}p{0.22\linewidth}p{0.26\linewidth}@{}}
+\toprule
+\textbf{Aspect} & \textbf{User-input filter} & \textbf{Worker safety prompt} & \textbf{SecureFlow edge} \\
+\midrule
+Placement & Entry to first model & System message on worker & Dedicated graph node \\
+Stops peer propagation & Weak & Weak & Stronger (explicit gate) \\
+Transparency & Varies & Often opaque & High (named rules, scores) \\
+Local inference & Compatible & Compatible & Compatible \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Advantages}
+SecureFlow offers: (1) graph-native enforcement aligned with LangGraph's explicit control structure; (2) low integration friction (one additional node); (3) explainable decisions via triggered rule identifiers and numeric scores; (4) privacy-preserving deployment when paired with local Ollama models; and (5) repeatable experiments for regression testing as rules evolve.
+
+\section{Limitations}
+Heuristic policies are brittle under paraphrase and multilingual attacks. Defense strength and usability are coupled through $\tau$: lowering $\tau$ increases blocks but may increase FPR on domain-specific benign language. The system does not perform deep semantic entailment checks. Operational deployments should ensure any auxiliary web API scoring paths remain consistent with the core library scorer. Prompt gating is not a substitute for OS sandboxing or capability-based tool access control.
+
+\section{Future Scope}
+Future work includes hybrid scoring (lexical rules plus lightweight classifiers), adaptive thresholds conditioned on sender identity or sensitivity labels, policy DSLs amenable to third-party audit, multi-hop graphs with pairwise edge policies, and automated red-teaming with mutation operators to stress-test rulesets and trace ASR/FPR curves across $\tau$.
+
+\section{Conclusion}
+Inter-agent communication in LangGraph-style LLM pipelines constitutes a practical attack surface distinct from classical single-chat threat models. SecureFlow contributes a middleware-centric mitigation pattern: transparent heuristic scoring, threshold-based blocking, and auditable logging integrated with LangChain and Ollama for local deployments. Empirical evaluation on a fixed template corpus demonstrates the harness's ability to quantify residual risk; a representative configuration at $\tau = 60$ yields 90\% ASR with 0\% FPR on the bundled dataset, underscoring the importance of calibrated policies and richer detection features. SecureFlow is best positioned as an engineering substrate for governance and experimentation toward layered defenses in agentic AI systems.
+
+\section*{Acknowledgment}
+The authors thank reviewers and colleagues for feedback. Replace this section as required by the venue.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
